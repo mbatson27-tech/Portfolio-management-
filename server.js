@@ -2,7 +2,7 @@
 // fetches prices and news for a user's holdings, and streams an AI briefing.
 import express from "express";
 import Anthropic from "@anthropic-ai/sdk";
-import { demoQuote, demoCompanyNews, demoMarketNews, demoBrief, demoTradeIdeas, demoHistory, demoSearch, RANGE_DAYS } from "./demo.js";
+import { demoQuote, demoCompanyNews, demoMarketNews, demoBrief, demoTradeIdeas, demoHistory, demoSearch, RANGES } from "./demo.js";
 import { brokerMode, getAccount, getOrders, placeOrder, MAX_ORDER_USD } from "./broker.js";
 
 const PORT = process.env.PORT || 3000;
@@ -56,7 +56,7 @@ async function getQuotes(symbols) {
     symbols.map(async (s) => {
       try {
         const q = await finnhub("quote", { symbol: s }, 30_000);
-        out[s] = { price: q.c, change: q.d, changePct: q.dp, prevClose: q.pc };
+        out[s] = { price: q.c, change: q.d, changePct: q.dp, prevClose: q.pc, open: q.o, high: q.h, low: q.l };
       } catch {
         out[s] = null;
       }
@@ -182,17 +182,23 @@ app.get("/api/news", async (req, res) => res.json(await getNews(parseSymbols(req
 const historyCache = new Map();
 app.get("/api/history", async (req, res) => {
   const [symbol] = parseSymbols(req.query.symbol);
-  const range = RANGE_DAYS[req.query.range] ? req.query.range : "3M";
+  const range = RANGES.includes(req.query.range) ? req.query.range : "1M";
   if (!symbol) return res.status(400).json({ error: "Missing symbol." });
   if (!TWELVEDATA_KEY) return res.json({ symbol, range, demo: true, points: demoHistory(symbol, range) });
   const key = `${symbol}:${range}`;
   const hit = historyCache.get(key);
-  if (hit && Date.now() - hit.t < 30 * 60_000) return res.json(hit.v);
+  if (hit && Date.now() - hit.t < (range === "1D" || range === "5D" ? 5 : 30) * 60_000) return res.json(hit.v);
   try {
-    const qs = new URLSearchParams({ symbol, interval: "1day", outputsize: String(RANGE_DAYS[range]), apikey: TWELVEDATA_KEY });
+    // Bar size and count per range. YTD is roughly the weekdays since 1 January.
+    const ytd = Math.max(2, Math.round(((Date.now() - new Date(new Date().getFullYear(), 0, 1)) / 864e5) * (5 / 7)));
+    const [interval, outputsize] = {
+      "1D": ["5min", 78], "5D": ["30min", 65], "1M": ["1day", 22], "6M": ["1day", 128],
+      YTD: ["1day", ytd], "1Y": ["1day", 252], "5Y": ["1week", 260],
+    }[range];
+    const qs = new URLSearchParams({ symbol, interval, outputsize: String(outputsize), apikey: TWELVEDATA_KEY });
     const data = await fetch(`https://api.twelvedata.com/time_series?${qs}`).then((r) => r.json());
     if (data.status === "error") throw new Error(data.message);
-    const points = data.values.map((v) => ({ t: v.datetime.slice(0, 10), c: Number(v.close) })).reverse();
+    const points = data.values.map((v) => ({ t: v.datetime.slice(0, 16), c: Number(v.close) })).reverse();
     const v = { symbol, range, points };
     historyCache.set(key, { t: Date.now(), v });
     res.json(v);

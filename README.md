@@ -2,9 +2,12 @@
 
 Enter the stocks you own and get the news that matters for them, plus the overall market, with an AI assistant that summarises it all in plain English and answers your questions.
 
+![Overview](docs/overview.png)
+
 ## Features
 - **Portfolios**: create several named portfolios and switch between them. Add stocks by searching a company name or ticker, with shares and optional average cost. Saved in your browser.
-- **Overview and charts**: total value, today's change and gain/loss; an allocation chart; portfolio value over time; and a price chart for each stock (1M to 1Y).
+- **Overview and charts**: total value, today's change and gain/loss; an allocation chart; portfolio value over time; and a detail view for each stock with day and 52-week ranges. Charts cover 1D, 5D, 1M, 6M, YTD, 1Y and 5Y.
+- **Sidebar navigation**: Overview, Holdings, News, and an AI assistant group (Daily briefing, Ask a question, Trade ideas). It becomes a slide-in menu on phones.
 - **News feed**: recent stories for each holding (filterable by ticker) and general market news.
 - **AI briefing**: one click writes a daily brief: market backdrop, what's happening with each holding and why it matters, and a watch list.
 - **Ask the assistant**: chat about your holdings or the market. It sees your portfolio and the latest news, and can run live web searches for anything newer.

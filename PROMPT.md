@@ -20,7 +20,8 @@ Every external service is optional. With no keys, the app must still work end to
 FEATURES
 1. Portfolios: create, rename, delete and switch between multiple named portfolios. Each holding has ticker, company name, shares and optional average cost per share.
 2. Adding stocks: a search box with type-ahead suggestions by company name or ticker (GET /api/search). Adding a ticker that already exists updates it. Rows can be edited and removed.
-3. Overview: summary tiles (total value, today's change, total gain/loss vs. cost, best performer today); a holdings table (price, today %, value, gain/loss, weight); an allocation donut chart with a legend; a "portfolio value over time" line chart; and a per-stock price chart with 1M/3M/6M/1Y ranges, range high/low, the user's position, and that stock's latest headlines.
+3. Overview: the total value as a large number with its change over the selected period; a "portfolio value over time" chart with 1D, 5D, 1M, 6M, YTD, 1Y and 5Y ranges; today's change, total gain/loss, best and worst performer; an allocation donut chart with a legend; today's movers; and the latest headlines.
+3b. Holdings: the add-stock form, a holdings table (price, today %, a small 1-month trend line, value, gain/loss), and a stock detail panel for the selected row: price chart with the same seven ranges, day range and 52-week range bars, key stats (previous close, open, shares, position value, average cost, gain/loss, weight) and that stock's latest headlines.
 4. News: recent stories per holding (filter by ticker) and a general market tab.
 5. AI briefing: one click streams a daily brief: market backdrop, what is happening with each holding and why it matters, and a watch list.
 6. Ask AI: a chat grounded in the user's portfolio, prices and news, with Claude's web search tool for anything newer.
@@ -41,13 +42,15 @@ TRADING SAFETY RULES (do not weaken these)
 - The assistant informs; it does not give personalised buy/sell advice in chat. Keep the "For information only, not financial advice" footer.
 
 API ROUTES
-GET /api/status, /api/quotes?symbols=, /api/news?symbols=, /api/history?symbol=&range=, /api/search?q=, /api/broker/account, /api/broker/orders
+GET /api/status, /api/quotes?symbols=, /api/news?symbols=, /api/history?symbol=&range= (1D and 5D are intraday, 5Y is weekly), /api/search?q=, /api/broker/account, /api/broker/orders
 POST /api/brief (SSE), /api/chat (SSE), /api/trade/ideas, /api/trade/execute
 
 DESIGN
-- Clean, calm finance dashboard. Works on a phone (no sideways scrolling) and in light and dark mode, with all colours defined as CSS variables.
-- Sections: Overview, News & briefing, Ask AI, Trade.
-- Charts: thin 2px lines, light grid, hover tooltip with a crosshair, a fixed colour per holding that matches the allocation chart, never two y-axes on one chart. Green/red only for gains and losses, always with a + or − sign or an arrow as well.
+- Clean, crisp finance app in the spirit of the big brokerage and market-data apps (use their layout patterns, never their branding): a dark sidebar on the left, a top bar with the page title and a market snapshot (S&P 500, Nasdaq 100, Dow 30 and small caps, via the SPY, QQQ, DIA and IWM funds), white cards with hairline borders, Inter font, tabular numbers.
+- Sidebar: portfolio switcher (new, rename, delete), then Overview, Holdings and News, then an "AI assistant" group with Daily briefing, Ask a question and Trade ideas. On phones the sidebar becomes a slide-in menu opened from the top bar.
+- Each AI page starts with a plain-language explanation of what the assistant does there. The Trade ideas page shows the three steps: the AI suggests, you review, you confirm.
+- Works on a phone (no sideways scrolling) and in light and dark mode, with all colours defined as CSS variables.
+- Charts: thin 2px line with a soft fill, green when the period is up and red when it is down, a dashed line at the starting value, light grid, hover tooltip with a crosshair, range buttons above the chart, never two y-axes on one chart. The allocation chart uses a fixed colour per holding. Gains and losses always carry a + or − sign or an arrow as well as colour.
 - Plain-language labels. Explain anything a beginner might not know.
 - Escape all text that comes from APIs or the AI before putting it in the page.
 

@@ -3,7 +3,10 @@ const $ = (s) => document.querySelector(s);
 const STORE = "portfolio-pulse:v2";
 const OLD_STORE = "portfolio-pulse:holdings";
 const SYMBOL_RE = /^[A-Z0-9.\-]{1,10}$/;
-const RANGES = ["1M", "3M", "6M", "1Y"];
+const RANGES = ["1D", "5D", "1M", "6M", "YTD", "1Y", "5Y"];
+const RANGE_TEXT = { "1D": "today", "5D": "past 5 days", "1M": "past month", "6M": "past 6 months", YTD: "year to date", "1Y": "past year", "5Y": "past 5 years" };
+// Broad-market ETFs shown in the top bar as a quick market snapshot.
+const MARKETS = [["SPY", "S&P 500"], ["QQQ", "Nasdaq 100"], ["DIA", "Dow 30"], ["IWM", "Small caps"]];
 
 // ---------- state ----------
 let state = loadState();
@@ -13,9 +16,9 @@ let quotes = {};
 let news = { holdings: [], market: [] };
 let tab = "holdings";
 let filter = null;
-let selected = null; // symbol shown in the stock chart
-let perfRange = "3M";
-let detailRange = "3M";
+let selected = null; // symbol shown in the stock detail panel
+let perfRange = "6M";
+let detailRange = "1M";
 let chat = [];
 const charts = {};
 const historyCache = new Map();
@@ -43,7 +46,6 @@ const signed = (n) => (n == null || isNaN(n) ? "–" : `${n >= 0 ? "+" : "−"}$
 const arrow = (n) => (n >= 0 ? "▲" : "▼");
 const dir = (n) => (n >= 0 ? "up" : "down");
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const shortDate = (t) => new Date(t + "T00:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" });
 const ago = (t) => {
   const m = Math.round((Date.now() - t) / 60000);
   if (m < 60) return `${m}m ago`;
@@ -51,6 +53,24 @@ const ago = (t) => {
   return `${Math.round(m / 1440)}d ago`;
 };
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+// History timestamps are "YYYY-MM-DD" (daily/weekly) or "YYYY-MM-DD HH:MM" (intraday).
+const parseT = (t) => new Date(t.length === 10 ? t + "T00:00:00" : t.replace(" ", "T"));
+const fmt = (t, o) => parseT(t).toLocaleString(undefined, o);
+function tickLabel(t, range) {
+  if (range === "1D") return fmt(t, { hour: "numeric", minute: "2-digit" });
+  if (range === "5D") return fmt(t, { weekday: "short" });
+  if (range === "5Y") return fmt(t, { month: "short", year: "2-digit" });
+  return fmt(t, { month: "short", day: "numeric" });
+}
+function tipLabel(t, range) {
+  if (range === "1D") return fmt(t, { hour: "numeric", minute: "2-digit" });
+  if (range === "5D") return fmt(t, { weekday: "short", hour: "numeric", minute: "2-digit" });
+  return fmt(t, { year: "numeric", month: "short", day: "numeric" });
+}
+const changePill = (first, last) => {
+  const d = last - first;
+  return `<span class="pill ${dir(d)}">${arrow(d)} ${signed(d)} (${pct(first ? (d / first) * 100 : 0)})</span>`;
+};
 
 // Minimal, safe Markdown: escape everything first, then add a few formats.
 function md(src) {
@@ -74,7 +94,7 @@ function md(src) {
 }
 
 // ---------- derived numbers ----------
-// Colour follows the holding's position in the portfolio, so it stays put when prices move.
+// In the allocation chart, colour follows the holding's position in the portfolio, so it stays put when prices move.
 function slotOf(symbol) {
   const i = portfolio.findIndex((h) => h.symbol === symbol);
   const max = portfolio.length > 8 ? 7 : 8;
@@ -83,31 +103,31 @@ function slotOf(symbol) {
 const colorOf = (symbol) => { const s = slotOf(symbol); return css(s ? `--s${s}` : "--s-other"); };
 
 function summary() {
-  let value = 0, prev = 0, cost = 0, costedValue = 0, best = null;
+  let value = 0, prev = 0, cost = 0, costedValue = 0;
   const rows = portfolio.map((h) => {
     const q = quotes[h.symbol];
     const v = q && h.shares ? q.price * h.shares : null;
     if (v != null) { value += v; prev += q.prevClose * h.shares; }
     const gain = v != null && h.cost ? v - h.cost * h.shares : null;
     if (gain != null) { cost += h.cost * h.shares; costedValue += v; }
-    if (q && (!best || q.changePct > best.changePct)) best = { symbol: h.symbol, changePct: q.changePct };
     return { ...h, q, value: v, gain, gainPct: gain != null ? (gain / (h.cost * h.shares)) * 100 : null };
   });
   rows.forEach((r) => (r.weight = r.value != null && value ? (r.value / value) * 100 : null));
+  const movers = rows.filter((r) => r.q).sort((a, b) => b.q.changePct - a.q.changePct);
   return {
-    rows, value, hasValue: rows.some((r) => r.value != null),
+    rows, movers, value, hasValue: rows.some((r) => r.value != null),
     day: value - prev, dayPct: prev ? ((value - prev) / prev) * 100 : null,
-    gain: cost ? costedValue - cost : null, gainPct: cost ? ((costedValue - cost) / cost) * 100 : null, best,
+    gain: cost ? costedValue - cost : null, gainPct: cost ? ((costedValue - cost) / cost) * 100 : null,
   };
 }
 
 // ---------- data ----------
 async function refresh() {
   renderAll();
-  const symbols = portfolio.map((h) => h.symbol).join(",");
+  const held = portfolio.map((h) => h.symbol);
   const [q, n] = await Promise.all([
-    fetch(`/api/quotes?symbols=${symbols}`).then((r) => r.json()).catch(() => ({})),
-    fetch(`/api/news?symbols=${symbols}`).then((r) => r.json()).catch(() => ({ holdings: [], market: [] })),
+    fetch(`/api/quotes?symbols=${[...new Set([...held, ...MARKETS.map((m) => m[0])])].join(",")}`).then((r) => r.json()).catch(() => ({})),
+    fetch(`/api/news?symbols=${held.join(",")}`).then((r) => r.json()).catch(() => ({ holdings: [], market: [] })),
   ]);
   quotes = q; news = n;
   renderAll();
@@ -124,62 +144,43 @@ function history(symbol, range) {
   return historyCache.get(key);
 }
 
-// ---------- rendering: portfolios ----------
+// ---------- rendering: shell ----------
 function renderPortfolios() {
   $("#pf-select").innerHTML = state.portfolios.map((p) =>
     `<option value="${p.id}" ${p.id === active.id ? "selected" : ""}>${esc(p.name)} (${p.holdings.length})</option>`).join("");
   $("#pf-delete").hidden = state.portfolios.length < 2;
+  $("#page-sub").textContent = `${active.name} · ${new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}`;
+  $("#brief-for").textContent = `For “${active.name}” · ${portfolio.length} holding${portfolio.length === 1 ? "" : "s"}`;
+}
+
+function renderMarkets() {
+  $("#markets").innerHTML = MARKETS.map(([sym, label]) => {
+    const q = quotes[sym];
+    return `<div class="mkt" title="${label}, tracked by the ${sym} fund"><span>${label}</span><b>${q ? money(q.price) : "…"}${q ? `<i class="${dir(q.changePct)}">${arrow(q.changePct)} ${pct(q.changePct)}</i>` : ""}</b></div>`;
+  }).join("");
 }
 
 function switchPortfolio(id) {
   active = state.portfolios.find((p) => p.id === id) || state.portfolios[0];
   portfolio = active.holdings;
-  filter = null; selected = null; quotes = {}; news = { holdings: [], market: news.market };
+  filter = null; selected = null; news = { holdings: [], market: news.market };
   $("#brief").className = "md muted";
-  $("#brief").textContent = "Get a plain-English summary of what's happening with this portfolio and the market.";
-  $("#brief-btn").textContent = "Generate briefing";
+  $("#brief").textContent = "Your briefing will appear here. It takes a few seconds to write.";
+  $("#brief-btn").textContent = "Write my briefing";
   ideas = []; $("#ideas").innerHTML = "";
   save(); refresh();
 }
 
 function panel(html, onSubmit) {
   const p = $("#pf-panel");
-  p.innerHTML = `<form>${html}<button type="button" class="ghost small" data-cancel>Cancel</button></form>`;
+  p.innerHTML = `<form>${html}</form>`;
   p.hidden = false;
   p.querySelector("input")?.select();
   p.querySelector("form").addEventListener("submit", (e) => { e.preventDefault(); onSubmit(p.querySelector("input")?.value.trim()); p.hidden = true; });
   p.querySelector("[data-cancel]").addEventListener("click", () => (p.hidden = true));
 }
 
-// ---------- rendering: overview ----------
-function renderKpis(s) {
-  const tile = (label, big, small = "") => `<div class="kpi"><span>${label}</span><b>${big}</b><small>${small}</small></div>`;
-  $("#kpis").innerHTML =
-    tile("Total value", s.hasValue ? money(s.value) : "–", `${portfolio.length} holding${portfolio.length === 1 ? "" : "s"}`) +
-    tile("Today", s.hasValue ? `<span class="${dir(s.day)}" style="font-size:inherit;text-transform:none;letter-spacing:0">${arrow(s.day)} ${signed(s.day)}</span>` : "–",
-      s.hasValue ? `<span class="${dir(s.day)}">${pct(s.dayPct)}</span>` : "Add share counts") +
-    tile("Total gain / loss", s.gain != null ? `<span class="${dir(s.gain)}" style="font-size:inherit;text-transform:none;letter-spacing:0">${arrow(s.gain)} ${signed(s.gain)}</span>` : "–",
-      s.gain != null ? `<span class="${dir(s.gain)}">${pct(s.gainPct)}</span> vs. what you paid` : "Add your average cost to track this") +
-    tile("Best today", s.best ? esc(s.best.symbol) : "–", s.best ? `<span class="${dir(s.best.changePct)}">${arrow(s.best.changePct)} ${pct(s.best.changePct)}</span>` : "");
-}
-
-function renderHoldings(s) {
-  $("#holdings-count").textContent = active.name;
-  $("#holdings-body").innerHTML = s.rows.map((h, i) => `<tr data-s="${esc(h.symbol)}" class="${h.symbol === selected ? "selected" : ""}">
-      <td><span class="sw" style="background:${colorOf(h.symbol)}"></span><strong>${esc(h.symbol)}</strong>${h.name ? `<span class="name">${esc(h.name)}</span>` : ""}</td>
-      <td class="num">${h.shares || "–"}</td>
-      <td class="num">${h.q ? money(h.q.price) : "…"}</td>
-      <td class="num ${h.q ? dir(h.q.changePct) : ""}">${h.q ? pct(h.q.changePct) : "–"}</td>
-      <td class="num">${money(h.value)}</td>
-      <td class="num hide-sm ${h.gain != null ? dir(h.gain) : ""}">${h.gain != null ? `${signed(h.gain)}<span class="sub">${pct(h.gainPct, 1)}</span>` : "–"}</td>
-      <td class="num hide-sm">${h.weight != null ? h.weight.toFixed(1) + "%" : "–"}</td>
-      <td class="num row-actions">
-        <button type="button" data-edit="${i}" aria-label="Edit ${esc(h.symbol)}" title="Edit">✎</button>
-        <button type="button" class="remove" data-remove="${i}" aria-label="Remove ${esc(h.symbol)}" title="Remove">✕</button>
-      </td></tr>`).join("");
-  $("#empty-hint").hidden = portfolio.length > 0;
-}
-
+// ---------- charts ----------
 function emptyChart(canvasId, message) {
   charts[canvasId]?.destroy(); delete charts[canvasId];
   const box = $("#" + canvasId).parentElement;
@@ -187,8 +188,16 @@ function emptyChart(canvasId, message) {
   if (message) box.insertAdjacentHTML("beforeend", `<div class="chart-empty">${esc(message)}</div>`);
 }
 
-const crosshair = {
-  id: "crosshair",
+// Vertical line under the pointer, plus a dashed line at the starting value for reference.
+const guides = {
+  id: "guides",
+  beforeDatasetsDraw(c, _a, opts) {
+    const y = c.scales.y.getPixelForValue(opts.base);
+    const { ctx, chartArea: { left, right, top, bottom } } = c;
+    if (y < top || y > bottom) return;
+    ctx.save(); ctx.strokeStyle = css("--line-strong"); ctx.lineWidth = 1; ctx.setLineDash([3, 4]);
+    ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(right, y); ctx.stroke(); ctx.restore();
+  },
   afterDatasetsDraw(c) {
     const a = c.tooltip?.getActiveElements?.();
     if (!a || !a.length) return;
@@ -198,33 +207,105 @@ const crosshair = {
   },
 };
 
-function lineChart(canvasId, points, color, label) {
+// Line is green when the period is up and red when it is down, like most market apps.
+function lineChart(canvasId, points, range, label) {
   emptyChart(canvasId);
   if (typeof Chart === "undefined") return emptyChart(canvasId, "Charts couldn't load.");
+  const base = points[0].c;
+  const color = css(points.at(-1).c >= base ? "--up" : "--down");
   charts[canvasId] = new Chart($("#" + canvasId), {
     type: "line",
     data: {
-      labels: points.map((p) => shortDate(p.t)),
+      labels: points.map((p) => p.t),
       datasets: [{
-        label, data: points.map((p) => p.c), borderColor: color, borderWidth: 2, tension: 0.15,
+        label, data: points.map((p) => p.c), borderColor: color, borderWidth: 2, tension: 0.1,
         pointRadius: 0, pointHoverRadius: 4, pointHoverBackgroundColor: color, pointHoverBorderColor: css("--card"), pointHoverBorderWidth: 2,
-        fill: true, backgroundColor: color + "1f",
+        fill: true,
+        backgroundColor: (c) => {
+          const area = c.chart.chartArea;
+          if (!area) return color + "22";
+          const g = c.chart.ctx.createLinearGradient(0, area.top, 0, area.bottom);
+          g.addColorStop(0, color + "38"); g.addColorStop(1, color + "00");
+          return g;
+        },
       }],
     },
     options: {
       responsive: true, maintainAspectRatio: false, animation: false,
       interaction: { mode: "index", intersect: false },
+      layout: { padding: { top: 6 } },
       plugins: {
         legend: { display: false },
-        tooltip: { displayColors: false, callbacks: { label: (c) => `${label}: ${money(c.parsed.y)}` } },
+        guides: { base },
+        tooltip: {
+          displayColors: false, padding: 10,
+          callbacks: {
+            title: (items) => tipLabel(items[0].label, range),
+            label: (c) => `${label}: ${money(c.parsed.y)}`,
+            afterLabel: (c) => `${signed(c.parsed.y - base)} (${pct(((c.parsed.y - base) / base) * 100)}) since start`,
+          },
+        },
       },
       scales: {
-        x: { grid: { display: false }, border: { color: css("--line") }, ticks: { color: css("--muted"), maxTicksLimit: 6, maxRotation: 0 } },
-        y: { grid: { color: css("--line") }, border: { display: false }, ticks: { color: css("--muted"), maxTicksLimit: 5, callback: (v) => moneyCompact(v) } },
+        x: {
+          grid: { display: false }, border: { color: css("--line") },
+          ticks: {
+            color: css("--muted"), maxRotation: 0, autoSkip: range !== "5D", maxTicksLimit: innerWidth < 600 ? 4 : 6,
+            // For 5 days, label each day once, at the market open.
+            callback(v) { const t = this.getLabelForValue(v); return range === "5D" && !t.endsWith("09:30") ? null : tickLabel(t, range); },
+          },
+        },
+        y: { position: "right", grid: { color: css("--line") }, border: { display: false }, ticks: { color: css("--muted"), maxTicksLimit: 5, callback: (v) => moneyCompact(v) } },
       },
     },
-    plugins: [crosshair],
+    plugins: [guides],
   });
+}
+
+function segButtons(el, current, onPick) {
+  el.innerHTML = RANGES.map((r) => `<button type="button" class="${r === current ? "active" : ""}" data-r="${r}" aria-pressed="${r === current}">${r}</button>`).join("");
+  el.onclick = (e) => { const b = e.target.closest("button"); if (b) onPick(b.dataset.r); };
+}
+
+// ---------- rendering: overview ----------
+function renderHero(s) {
+  $("#hero-value").textContent = s.hasValue ? money(s.value) : "–";
+  const best = s.movers[0], worst = s.movers.at(-1);
+  const stat = (label, big, small = "") => `<div><span>${label}</span><b>${big}</b><small>${small}</small></div>`;
+  $("#kpis").innerHTML =
+    stat("Today's change", s.hasValue ? `<span class="${dir(s.day)}">${signed(s.day)}</span>` : "–", s.hasValue ? `<span class="${dir(s.day)}">${arrow(s.day)} ${pct(s.dayPct)}</span>` : "Add share counts") +
+    stat("Total gain / loss", s.gain != null ? `<span class="${dir(s.gain)}">${signed(s.gain)}</span>` : "–", s.gain != null ? `<span class="${dir(s.gain)}">${arrow(s.gain)} ${pct(s.gainPct)}</span> vs. cost` : "Add your average cost") +
+    stat("Best today", best ? esc(best.symbol) : "–", best ? `<span class="${dir(best.q.changePct)}">${arrow(best.q.changePct)} ${pct(best.q.changePct)}</span>` : "") +
+    stat("Worst today", worst && s.movers.length > 1 ? esc(worst.symbol) : "–", worst && s.movers.length > 1 ? `<span class="${dir(worst.q.changePct)}">${arrow(worst.q.changePct)} ${pct(worst.q.changePct)}</span>` : "");
+}
+
+let perfToken = 0;
+async function renderPerformance() {
+  const token = ++perfToken;
+  segButtons($("#perf-range"), perfRange, (r) => { perfRange = r; renderPerformance(); });
+  const held = portfolio.filter((h) => h.shares > 0);
+  $("#perf-note").textContent = ""; $("#hero-change").innerHTML = "";
+  if (!held.length) return emptyChart("perf-chart", portfolio.length ? "Add share counts to see your portfolio's value over time." : "Add stocks on the Holdings page to see your portfolio's value over time.");
+  try {
+    const series = await Promise.all(held.map((h) => history(h.symbol, perfRange)));
+    if (token !== perfToken) return;
+    // Sum shares × price at each time, carrying the last known price forward where one is missing.
+    const times = [...new Set(series.flatMap((s) => s.map((p) => p.t)))].sort();
+    const maps = series.map((s) => new Map(s.map((p) => [p.t, p.c])));
+    const last = new Array(held.length).fill(null);
+    const points = [];
+    for (const t of times) {
+      maps.forEach((m, i) => { if (m.has(t)) last[i] = m.get(t); });
+      if (last.every((v) => v != null)) points.push({ t, c: Math.round(held.reduce((a, h, i) => a + h.shares * last[i], 0) * 100) / 100 });
+    }
+    if (points.length < 2) throw new Error("Not enough price history.");
+    $("#hero-change").innerHTML = `${changePill(points[0].c, points.at(-1).c)}<span class="muted">${RANGE_TEXT[perfRange]}</span>`;
+    $("#perf-note").textContent = "The chart shows what today's holdings were worth over time. It doesn't account for when you bought or sold.";
+    lineChart("perf-chart", points, perfRange, "Value");
+  } catch (e) {
+    if (token !== perfToken) return;
+    emptyChart("perf-chart", `Couldn't load price history. ${e.message}`);
+  }
 }
 
 function renderAllocation(s) {
@@ -234,7 +315,7 @@ function renderAllocation(s) {
   const slices = main.map((r) => ({ label: r.symbol, value: r.value, color: colorOf(r.symbol) }));
   if (other.length) slices.push({ label: `Other (${other.length})`, value: other.reduce((a, r) => a + r.value, 0), color: css("--s-other") });
   charts.alloc?.destroy(); delete charts.alloc;
-  $("#alloc-center").innerHTML = slices.length ? `<b>${moneyCompact(s.value)}</b><span>total</span>` : `<span>Add share counts to see your allocation</span>`;
+  $("#alloc-center").innerHTML = slices.length ? `<b>${moneyCompact(s.value)}</b><span>${slices.length} position${slices.length === 1 ? "" : "s"}</span>` : `<span>Add share counts to see your allocation</span>`;
   $("#alloc-legend").innerHTML = slices.map((x) =>
     `<li><span class="sw" style="background:${x.color}"></span><span class="lbl">${esc(x.label)}</span><span class="pct">${((x.value / s.value) * 100).toFixed(1)}%</span><span class="val">${money(x.value)}</span></li>`).join("");
   if (!slices.length || typeof Chart === "undefined") return;
@@ -242,53 +323,64 @@ function renderAllocation(s) {
     type: "doughnut",
     data: { labels: slices.map((x) => x.label), datasets: [{ data: slices.map((x) => x.value), backgroundColor: slices.map((x) => x.color), borderColor: css("--card"), borderWidth: 2, hoverOffset: 4 }] },
     options: {
-      responsive: true, maintainAspectRatio: true, cutout: "68%", animation: false,
+      responsive: true, maintainAspectRatio: true, cutout: "70%", animation: false,
       plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => ` ${money(c.parsed)} · ${((c.parsed / s.value) * 100).toFixed(1)}%` } } },
     },
   });
 }
 
-function segButtons(el, current, onPick) {
-  el.innerHTML = RANGES.map((r) => `<button type="button" class="${r === current ? "active" : ""}" data-r="${r}">${r}</button>`).join("");
-  el.onclick = (e) => { const b = e.target.closest("button"); if (b) onPick(b.dataset.r); };
+function renderMovers(s) {
+  const max = Math.max(0.01, ...s.movers.map((r) => Math.abs(r.q.changePct)));
+  $("#movers").innerHTML = s.movers.length
+    ? s.movers.slice(0, 8).map((r) => `<li>
+        <strong>${esc(r.symbol)}</strong>
+        <div class="bar"><i class="${dir(r.q.changePct)}" style="width:${(Math.abs(r.q.changePct) / max) * 50}%"></i></div>
+        <span class="px">${money(r.q.price)}</span>
+        <span class="ch ${dir(r.q.changePct)}">${pct(r.q.changePct)}</span></li>`).join("")
+    : `<li class="muted" style="display:block">Add stocks on the Holdings page to see how they're moving today.</li>`;
 }
 
-function changeLine(first, last, range) {
-  const d = last - first;
-  return `<span class="${dir(d)}">${arrow(d)} ${signed(d)} (${pct(first ? (d / first) * 100 : 0)})</span><span class="muted">past ${range}</span>`;
+const newsItem = (n, withSummary) => `<li>
+  <div>${n.symbol ? `<span class="tag">${esc(n.symbol)}</span>` : ""}<a href="${esc(n.url)}" target="_blank" rel="noopener">${esc(n.headline)}</a></div>
+  <div class="meta">${esc(n.source)} · ${ago(n.datetime)}</div>
+  ${withSummary && n.summary ? `<p class="sum">${esc(n.summary.slice(0, 220))}${n.summary.length > 220 ? "…" : ""}</p>` : ""}</li>`;
+
+function renderTopNews() {
+  const items = [...news.holdings].sort((a, b) => b.datetime - a.datetime).slice(0, 5);
+  const list = items.length ? items : news.market.slice(0, 5);
+  $("#top-news").innerHTML = list.length ? list.map((n) => newsItem(n)).join("") : `<li class="muted">No recent stories yet.</li>`;
 }
 
-let perfToken = 0;
-async function renderPerformance() {
-  const token = ++perfToken;
-  segButtons($("#perf-range"), perfRange, (r) => { perfRange = r; renderPerformance(); });
-  const held = portfolio.filter((h) => h.shares > 0);
-  $("#perf-note").textContent = "";
-  if (!held.length) {
-    $("#perf-head").innerHTML = "";
-    return emptyChart("perf-chart", portfolio.length ? "Add share counts to see your portfolio's value over time." : "Add stocks to see your portfolio's value over time.");
-  }
-  try {
-    const series = await Promise.all(held.map((h) => history(h.symbol, perfRange)));
-    if (token !== perfToken) return;
-    // Sum shares × close per day, carrying the last known close forward where a date is missing.
-    const dates = [...new Set(series.flatMap((s) => s.map((p) => p.t)))].sort();
-    const maps = series.map((s) => new Map(s.map((p) => [p.t, p.c])));
-    const last = new Array(held.length).fill(null);
-    const points = [];
-    for (const t of dates) {
-      maps.forEach((m, i) => { if (m.has(t)) last[i] = m.get(t); });
-      if (last.every((v) => v != null)) points.push({ t, c: Math.round(held.reduce((a, h, i) => a + h.shares * last[i], 0) * 100) / 100 });
-    }
-    if (points.length < 2) throw new Error("Not enough price history.");
-    $("#perf-head").innerHTML = `<b>${money(points.at(-1).c)}</b>${changeLine(points[0].c, points.at(-1).c, perfRange)}`;
-    $("#perf-note").textContent = "Shows what today's holdings were worth each day. It doesn't account for when you bought or sold.";
-    lineChart("perf-chart", points, css("--s1"), "Value");
-  } catch (e) {
-    if (token !== perfToken) return;
-    $("#perf-head").innerHTML = "";
-    emptyChart("perf-chart", `Couldn't load price history. ${e.message}`);
-  }
+// ---------- rendering: holdings ----------
+function renderHoldings(s) {
+  $("#holdings-count").textContent = `${active.name} · ${portfolio.length} holding${portfolio.length === 1 ? "" : "s"}`;
+  $("#holdings-body").innerHTML = s.rows.map((h, i) => `<tr data-s="${esc(h.symbol)}" class="${h.symbol === selected ? "selected" : ""}">
+      <td><strong>${esc(h.symbol)}</strong>${h.name ? `<span class="name">${esc(h.name)}</span>` : ""}</td>
+      <td class="num">${h.q ? money(h.q.price) : "…"}</td>
+      <td class="num">${h.q ? `<span class="pill ${dir(h.q.changePct)}">${pct(h.q.changePct)}</span>` : "–"}</td>
+      <td class="hide-sm"><svg class="spark" data-spark="${esc(h.symbol)}" viewBox="0 0 84 26" preserveAspectRatio="none" aria-hidden="true"></svg></td>
+      <td class="num">${money(h.value)}<span class="sub muted">${h.shares ? h.shares + " shares" : "no shares set"}</span></td>
+      <td class="num hide-md ${h.gain != null ? dir(h.gain) : ""}">${h.gain != null ? `${signed(h.gain)}<span class="sub">${pct(h.gainPct, 1)}</span>` : "–"}</td>
+      <td class="num row-actions">
+        <button type="button" data-edit="${i}" aria-label="Edit ${esc(h.symbol)}" title="Edit">✎</button>
+        <button type="button" class="remove" data-remove="${i}" aria-label="Remove ${esc(h.symbol)}" title="Remove">✕</button>
+      </td></tr>`).join("");
+  $("#empty-hint").hidden = portfolio.length > 0;
+  // Fill in the small one-month trend lines as their data arrives.
+  document.querySelectorAll("[data-spark]").forEach(async (svg) => {
+    try {
+      const pts = await history(svg.dataset.spark, "1M");
+      const v = pts.map((p) => p.c), lo = Math.min(...v), hi = Math.max(...v);
+      const d = v.map((c, i) => `${((i / (v.length - 1)) * 84).toFixed(1)},${(24 - ((c - lo) / (hi - lo || 1)) * 22).toFixed(1)}`).join(" ");
+      svg.innerHTML = `<polyline points="${d}" style="stroke:var(--${v.at(-1) >= v[0] ? "up" : "down"})" />`;
+    } catch {}
+  });
+}
+
+function rangeBar(label, lo, hi, now) {
+  if (![lo, hi, now].every((n) => isFinite(n)) || hi <= lo) return "";
+  const pos = Math.min(100, Math.max(0, ((now - lo) / (hi - lo)) * 100));
+  return `<div class="rangebar"><div class="lab"><span>${money(lo)}</span><b>${label}</b><span>${money(hi)}</span></div><div class="track"><i style="left:${pos}%"></i></div></div>`;
 }
 
 let detailToken = 0;
@@ -296,30 +388,38 @@ async function renderDetail(s) {
   const token = ++detailToken;
   segButtons($("#detail-range"), detailRange, (r) => { detailRange = r; renderDetail(summary()); });
   if (!selected || !portfolio.some((h) => h.symbol === selected)) selected = portfolio[0]?.symbol || null;
+  const clear = () => ["#detail-price", "#detail-change", "#detail-ranges", "#detail-stats", "#detail-news", "#detail-name"].forEach((id) => ($(id).innerHTML = ""));
   if (!selected) {
-    $("#detail-title").textContent = "Stock chart";
-    $("#detail-head").innerHTML = ""; $("#detail-stats").innerHTML = ""; $("#detail-news").innerHTML = "";
-    return emptyChart("detail-chart", "Add a stock, then click its row to see its price chart.");
+    clear(); $("#detail-title").textContent = "Stock details";
+    return emptyChart("detail-chart", "Add a stock, then select its row to see its chart and details.");
   }
-  const row = s.rows.find((r) => r.symbol === selected);
-  $("#detail-title").textContent = `${selected}${row.name ? " · " + row.name : ""}`;
+  const row = s.rows.find((r) => r.symbol === selected), q = row.q;
+  $("#detail-name").textContent = row.name || "Stock";
+  $("#detail-title").textContent = selected;
+  $("#detail-price").textContent = q ? money(q.price) : "…";
+  const kv = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
+  $("#detail-stats").innerHTML =
+    kv("Previous close", q ? money(q.prevClose) : "–") + kv("Open", q?.open ? money(q.open) : "–") +
+    kv("Today", q ? `<span class="${dir(q.changePct)}">${signed(q.change)} (${pct(q.changePct)})</span>` : "–") + kv("Portfolio weight", row.weight != null ? row.weight.toFixed(1) + "%" : "–") +
+    kv("Your shares", row.shares || "–") + kv("Position value", money(row.value)) +
+    kv("Average cost", row.cost ? money(row.cost) : "–") + kv("Gain / loss", row.gain != null ? `<span class="${dir(row.gain)}">${signed(row.gain)} (${pct(row.gainPct, 1)})</span>` : "–");
   const stories = news.holdings.filter((n) => n.symbol === selected).slice(0, 3);
-  $("#detail-news").innerHTML = stories.map((n) =>
-    `<li><a href="${esc(n.url)}" target="_blank" rel="noopener">${esc(n.headline)}</a><div class="meta">${esc(n.source)} · ${ago(n.datetime)}</div></li>`).join("");
+  $("#detail-news").innerHTML = stories.map((n) => newsItem(n)).join("");
+  const dayBar = q ? rangeBar("Day range", q.low, q.high, q.price) : "";
+  $("#detail-ranges").innerHTML = dayBar;
+  history(selected, "1Y").then((y) => {
+    if (token !== detailToken || !q) return;
+    const v = y.map((p) => p.c);
+    $("#detail-ranges").innerHTML = dayBar + rangeBar("52-week range", Math.min(...v, q.price), Math.max(...v, q.price), q.price);
+  }).catch(() => {});
   try {
     const points = await history(selected, detailRange);
     if (token !== detailToken) return;
-    const closes = points.map((p) => p.c);
-    $("#detail-head").innerHTML = `<b>${money(closes.at(-1))}</b>${changeLine(closes[0], closes.at(-1), detailRange)}`;
-    const stat = (k, v) => `<div><span>${k}</span><b>${v}</b></div>`;
-    $("#detail-stats").innerHTML =
-      stat(`${detailRange} high`, money(Math.max(...closes))) + stat(`${detailRange} low`, money(Math.min(...closes))) +
-      stat("Your position", row.value != null ? money(row.value) : "–") +
-      stat("Your gain / loss", row.gain != null ? `<span class="${dir(row.gain)}">${signed(row.gain)}</span>` : "–");
-    lineChart("detail-chart", points, colorOf(selected), selected);
+    $("#detail-change").innerHTML = `${changePill(points[0].c, points.at(-1).c)}<span class="muted">${RANGE_TEXT[detailRange]}</span>`;
+    lineChart("detail-chart", points, detailRange, selected);
   } catch (e) {
     if (token !== detailToken) return;
-    $("#detail-head").innerHTML = ""; $("#detail-stats").innerHTML = "";
+    $("#detail-change").innerHTML = "";
     emptyChart("detail-chart", `Couldn't load price history. ${e.message}`);
   }
 }
@@ -333,20 +433,17 @@ function renderNews() {
   let items = tab === "market" ? news.market : news.holdings;
   if (tab === "holdings" && filter) items = items.filter((n) => n.symbol === filter);
   $("#news").innerHTML = items.length
-    ? items.map((n) => `<li>
-        <div>${n.symbol ? `<span class="tag">${esc(n.symbol)}</span>` : ""}<a href="${esc(n.url)}" target="_blank" rel="noopener">${esc(n.headline)}</a></div>
-        <div class="meta">${esc(n.source)} · ${ago(n.datetime)}</div>
-        ${n.summary ? `<p class="sum">${esc(n.summary.slice(0, 220))}${n.summary.length > 220 ? "…" : ""}</p>` : ""}
-      </li>`).join("")
+    ? items.map((n) => newsItem(n, true)).join("")
     : `<li class="muted">${tab === "holdings" && !portfolio.length ? "Add holdings to see their news." : "No recent stories found."}</li>`;
 }
 
 function renderAll() {
   const s = summary();
   if (!selected || !portfolio.some((h) => h.symbol === selected)) selected = portfolio[0]?.symbol || null;
-  renderPortfolios(); renderKpis(s); renderHoldings(s); renderAllocation(s); renderNews();
-  renderPerformance(); renderDetail(s);
+  renderPortfolios(); renderMarkets(); renderHero(s); renderAllocation(s); renderMovers(s); renderTopNews();
+  renderHoldings(s); renderNews(); renderPerformance(); renderDetail(s);
 }
+
 
 // ---------- streaming helper ----------
 // Reads a Server-Sent Events stream of {text}/{error}/{done} objects.
@@ -377,35 +474,46 @@ async function streamInto(url, body, el) {
   return text;
 }
 
-// ---------- events: views ----------
-const VIEWS = ["overview", "news", "assistant", "trade"];
+// ---------- events: navigation ----------
+const VIEWS = { overview: "Overview", holdings: "Holdings", news: "News", briefing: "Daily briefing", ask: "Ask a question", trade: "Trade ideas" };
+function closeMenu() { $("#sidebar").classList.remove("open"); $("#scrim").hidden = true; }
 function showView() {
-  const v = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "overview";
-  VIEWS.forEach((name) => ($("#view-" + name).hidden = name !== v));
-  document.querySelectorAll(".nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === v));
-  if (v === "overview") Object.values(charts).forEach((c) => c.resize());
+  const v = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : "overview";
+  Object.keys(VIEWS).forEach((name) => ($("#view-" + name).hidden = name !== v));
+  document.querySelectorAll(".nav a").forEach((a) => {
+    a.classList.toggle("active", a.dataset.view === v);
+    a.toggleAttribute("aria-current", a.dataset.view === v);
+  });
+  $("#page-title").textContent = VIEWS[v];
+  closeMenu();
+  Object.values(charts).forEach((c) => c.resize());
 }
 window.addEventListener("hashchange", showView);
+$("#menu-btn").addEventListener("click", () => { $("#sidebar").classList.add("open"); $("#scrim").hidden = false; });
+$("#scrim").addEventListener("click", closeMenu);
+document.querySelectorAll(".nav a").forEach((a) => a.addEventListener("click", closeMenu));
 
 // ---------- events: portfolios ----------
+const CANCEL = `<button type="button" data-cancel>Cancel</button>`;
 $("#pf-select").addEventListener("change", (e) => switchPortfolio(e.target.value));
 $("#pf-new").addEventListener("click", () =>
-  panel(`<input id="pf-name" placeholder="Name, e.g. Retirement or Tech picks" maxlength="40" required /><button type="submit" class="small">Create portfolio</button>`, (name) => {
+  panel(`<input id="pf-name" placeholder="Name, e.g. Retirement" maxlength="40" required aria-label="New portfolio name" /><div class="row"><button type="submit" class="primary">Create</button>${CANCEL}</div>`, (name) => {
     if (!name) return;
     const p = { id: newId(), name, holdings: [] };
     state.portfolios.push(p); switchPortfolio(p.id);
-    location.hash = "overview"; $("#symbol").focus();
+    location.hash = "holdings"; $("#symbol").focus();
   }));
 $("#pf-rename").addEventListener("click", () =>
-  panel(`<input id="pf-name" value="${esc(active.name)}" maxlength="40" required /><button type="submit" class="small">Save name</button>`, (name) => {
+  panel(`<input id="pf-name" value="${esc(active.name)}" maxlength="40" required aria-label="Portfolio name" /><div class="row"><button type="submit" class="primary">Save</button>${CANCEL}</div>`, (name) => {
     if (!name) return;
     active.name = name; save(); renderAll();
   }));
 $("#pf-delete").addEventListener("click", () =>
-  panel(`<span>Delete “${esc(active.name)}” and its ${portfolio.length} holding${portfolio.length === 1 ? "" : "s"}? This can't be undone.</span><button type="submit" class="small danger">Delete portfolio</button>`, () => {
+  panel(`<span>Delete “${esc(active.name)}” and its ${portfolio.length} holding${portfolio.length === 1 ? "" : "s"}? This can't be undone.</span><div class="row"><button type="submit" class="danger">Delete</button>${CANCEL}</div>`, () => {
     state.portfolios = state.portfolios.filter((p) => p.id !== active.id);
     switchPortfolio(state.portfolios[0].id);
   }));
+
 
 // ---------- events: add / edit holdings with ticker search ----------
 let suggestions = [], sIndex = -1, sTimer, picked = null;
@@ -489,7 +597,7 @@ $("#brief-btn").addEventListener("click", async () => {
   if (!portfolio.length) { $("#brief").innerHTML = md("Add at least one holding first."); return; }
   const btn = $("#brief-btn"); btn.disabled = true; btn.textContent = "Writing…";
   await streamInto("/api/brief", { portfolio }, $("#brief"));
-  btn.disabled = false; btn.textContent = "Refresh briefing";
+  btn.disabled = false; btn.textContent = "Rewrite briefing";
 });
 
 async function ask(q) {
@@ -543,13 +651,13 @@ function renderIdeas(summaryText) {
     else if (i.state === "error") actions = `<span class="warn">${esc(i.result)}</span> <button type="button" class="secondary" data-act="dismiss" data-n="${n}">Dismiss</button>`;
     else if (i.state === "confirming") actions = `
       <span class="confirm-text">Place a market order to ${label} for about ${money(i.estValue)}${brokerInfo.broker === "live" ? " with REAL money" : ""}?</span>
-      <button type="button" class="${brokerInfo.broker === "live" ? "danger" : ""}" data-act="confirm" data-n="${n}">Yes, place order</button>
+      <button type="button" class="${brokerInfo.broker === "live" ? "danger" : "primary"}" data-act="confirm" data-n="${n}">Yes, place order</button>
       <button type="button" class="secondary" data-act="cancel" data-n="${n}">Cancel</button>`;
     else if (i.state === "placing") actions = `<span class="muted">Placing order…</span>`;
     else if (i.state === "skipped") actions = `<span class="muted">Skipped</span>`;
     else actions = i.problem
       ? `<span class="warn">Can't place: ${esc(i.problem)}</span> <button type="button" class="secondary" data-act="skip" data-n="${n}">Dismiss</button>`
-      : `<button type="button" data-act="approve" data-n="${n}">Review order</button> <button type="button" class="secondary" data-act="skip" data-n="${n}">Skip</button>`;
+      : `<button type="button" class="primary" data-act="approve" data-n="${n}">Review order</button> <button type="button" class="secondary" data-act="skip" data-n="${n}">Skip</button>`;
     return `<div class="idea ${i.state === "done" || i.state === "skipped" ? "done" : ""}">
       <div class="idea-head"><strong class="side-${i.side}">${label}</strong>
         <span class="badge">${esc(i.confidence)} confidence · ≈ ${money(i.estValue)}</span></div>
@@ -610,9 +718,13 @@ fetch("/api/status").then((r) => r.json()).then((s) => {
   brokerInfo = s;
   $("#status").innerHTML =
     `<span class="badge ${s.liveData ? "" : "demo"}">${s.liveData ? "Live market data" : "Sample market data"}</span>` +
-    `<span class="badge ${s.ai ? "" : "demo"}">${s.ai ? "AI: " + esc(s.model) : "AI: sample mode"}</span>`;
+    `<span class="badge ${s.ai ? "" : "demo"}">${s.ai ? "AI connected" : "AI in sample mode"}</span>`;
+  document.querySelectorAll(".ai-badge").forEach((b) => {
+    b.textContent = s.ai ? `Powered by ${s.model}` : "Sample mode";
+    b.classList.toggle("demo", !s.ai);
+  });
   const b = $("#broker-badge");
-  b.textContent = { simulated: "Simulated account", paper: "Alpaca paper trading", live: "LIVE: real money" }[s.broker];
+  b.textContent = { simulated: "Practice account", paper: "Alpaca paper trading", live: "LIVE: real money" }[s.broker];
   b.className = `badge ${s.broker === "live" ? "live" : s.broker === "simulated" ? "demo" : ""}`;
 });
 

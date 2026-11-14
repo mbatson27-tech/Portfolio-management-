@@ -12,7 +12,10 @@ export function demoQuote(symbol) {
   const price = 20 + r() * 480;
   const changePct = (r() - 0.45) * 5;
   const prevClose = price / (1 + changePct / 100);
-  return { price, change: price - prevClose, changePct, prevClose, demo: true };
+  const open = prevClose * (1 + (r() - 0.5) * 0.01);
+  const high = Math.max(price, open) * (1 + r() * 0.008);
+  const low = Math.min(price, open) * (1 - r() * 0.008);
+  return { price, change: price - prevClose, changePct, prevClose, open, high, low, demo: true };
 }
 
 const TEMPLATES = [
@@ -104,9 +107,10 @@ export function demoTradeIdeas(symbols, quotes, account, maxUsd) {
 }
 
 // ---------- price history & ticker search (demo) ----------
-export const RANGE_DAYS = { "1M": 22, "3M": 64, "6M": 128, "1Y": 252 };
+export const RANGES = ["1D", "5D", "1M", "6M", "YTD", "1Y", "5Y"];
+const DAILY = { "1M": 22, "6M": 128, "1Y": 252 };
 
-// Business days ending today, oldest first (shared by every symbol so portfolio sums line up).
+// Business days ending today (or the last weekday), oldest first.
 function tradingDays(n) {
   const out = [];
   const d = new Date();
@@ -119,19 +123,43 @@ function tradingDays(n) {
   return out.reverse();
 }
 
-// A seeded random walk that ends exactly at today's demo price.
-export function demoHistory(symbol, range = "3M") {
-  const n = RANGE_DAYS[range] || RANGE_DAYS["3M"];
-  const days = tradingDays(RANGE_DAYS["1Y"]);
+// Market-hours timestamps (09:30 to 16:00) for the given days, every `stepMin` minutes.
+function intraday(days, stepMin) {
+  const out = [];
+  for (const day of days)
+    for (let m = 9 * 60 + 30; m <= 16 * 60; m += stepMin)
+      out.push(`${day} ${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`);
+  return out;
+}
+
+// A seeded random walk over `times` that ends exactly at `end` (and starts at `start` when given).
+function walk(times, r, end, vol, drift = 0, start = null) {
+  const n = times.length;
+  const logs = [0];
+  for (let i = 1; i < n; i++) logs.push(logs[i - 1] + drift + (r() + r() + r() - 1.5) * vol);
+  const total = logs[n - 1];
+  const a = start ? Math.log(start) : Math.log(end) - total;
+  const c = start ? (Math.log(end) - Math.log(start) - total) / (n - 1) : 0;
+  return times.map((t, i) => ({ t, c: Math.round(Math.exp(a + logs[i] + c * i) * 100) / 100 }));
+}
+
+export function demoHistory(symbol, range = "1M") {
+  const q = demoQuote(symbol);
+  const today = tradingDays(1)[0];
+  if (range === "1D") return walk(intraday([today], 5), seed("1d" + symbol + today), q.price, 0.0016, 0, q.open);
+  if (range === "5D") return walk(intraday(tradingDays(5), 30), seed("5d" + symbol + today), q.price, 0.004);
+  if (range === "5Y") {
+    const weeks = [];
+    const d = new Date(today + "T00:00:00Z");
+    for (let i = 0; i < 260; i++) { weeks.unshift(d.toISOString().slice(0, 10)); d.setUTCDate(d.getUTCDate() - 7); }
+    const r = seed("5y" + symbol);
+    return walk(weeks, r, q.price, 0.02 + r() * 0.015, 0.0015 + (r() - 0.4) * 0.002);
+  }
   const r = seed("hist" + symbol);
   const drift = (r() - 0.4) * 0.002;
-  const vol = 0.008 + r() * 0.012;
-  const rets = days.map(() => drift + (r() + r() + r() - 1.5) * vol);
-  const end = demoQuote(symbol).price;
-  const closes = new Array(days.length);
-  closes[days.length - 1] = end;
-  for (let i = days.length - 2; i >= 0; i--) closes[i] = closes[i + 1] / (1 + rets[i + 1]);
-  return days.map((t, i) => ({ t, c: Math.round(closes[i] * 100) / 100 })).slice(-n);
+  const all = walk(tradingDays(252), r, q.price, 0.008 + r() * 0.012, drift);
+  if (range === "YTD") return all.filter((p) => p.t >= today.slice(0, 4) + "-01-01");
+  return all.slice(-(DAILY[range] || DAILY["1M"]));
 }
 
 export const POPULAR = [

@@ -17,6 +17,7 @@ const banner = `<div class="preview-banner">Preview with sample data. Prices, ne
 
 const out = `<title>Portfolio Pulse</title>
 <meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
 <style>
 ${css}
 </style>
